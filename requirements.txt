@@ -1,17 +1,17 @@
 faster-whisper==1.2.1
-fastapi==0.138.2
-uvicorn==0.49.0
-python-multipart==0.0.32
+fastapi==0.165.2
+uvicorn==0.56.0
+python-multipart==0.0.34
 ctranslate2==4.8.0
 onnxruntime==1.27.0
 av==17.1.0
 httpx==0.28.1
 requests==2.34.2
 sherpa-onnx==1.13.4
-yt-dlp==2026.10.21
-yt-dlp-ejs==0.8.0
-playwright==1.61.0
-youtube-transcript-api==1.2.4
+yt-dlp==2026.12.6
+yt-dlp-ejs==0.9.0
+playwright==1.65.3
+youtube-transcript-api==1.2.6
 opencc-python-reimplemented==0.1.7
 
 keyring==25.7.0; sys_platform == "darwin"
