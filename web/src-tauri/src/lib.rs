@@ -289,7 +289,7 @@ fn project_root() -> PathBuf {
 fn sidecar_command(app: &AppHandle) -> Result<(Command, PathBuf), String> {
     if cfg!(debug_assertions) {
         let root = project_root();
-        let python = root.join(".venv").join("Scripts").join("python.exe");
+        let python = if cfg!(windows) { root.join(".venv").join("Scripts").join("python.exe") } else { root.join(".venv").join("bin").join("python") };
         if !python.is_file() {
             return Err("开发环境缺少可用的项目 Python。".into());
         }
@@ -303,7 +303,7 @@ fn sidecar_command(app: &AppHandle) -> Result<(Command, PathBuf), String> {
         .resource_dir()
         .map_err(|error| format!("无法定位应用资源目录：{error}"))?;
     let sidecar_dir = resource_dir.join("sidecar").join("wanxiang-api");
-    let executable = sidecar_dir.join("wanxiang-api.exe");
+    let executable = sidecar_dir.join(if cfg!(windows) { "wanxiang-api.exe" } else { "wanxiang-api" });
     if !executable.is_file() {
         return Err("应用运行组件不完整，请重新安装万象成文。".into());
     }
@@ -323,11 +323,20 @@ fn spawn_backend(app: &AppHandle) -> Result<(Child, DesktopRuntimeInfo), String>
         .app_local_data_dir()
         .map_err(|error| format!("无法定位应用数据目录：{error}"))?
         .join("workspace");
+    #[cfg(target_os = "macos")]
+    {
+        let bundled_ffmpeg = resource_dir.join("sidecar").join("ffmpeg").join("ffmpeg");
+        if bundled_ffmpeg.is_file() {
+            command.env("AUDIO2TEXT_FFMPEG_PATH", bundled_ffmpeg);
+        } else if Path::new("/opt/homebrew/bin/ffmpeg").is_file() {
+            command.env("AUDIO2TEXT_FFMPEG_PATH", "/opt/homebrew/bin/ffmpeg");
+        }
+    }
     command
         .current_dir(working_dir)
         .env("AUDIO2TEXT_API_HOST", "127.0.0.1")
         .env("AUDIO2TEXT_API_PORT", port.to_string())
-        .env("AUDIO2TEXT_RUNTIME_TARGET", "windows_desktop")
+        .env("AUDIO2TEXT_RUNTIME_TARGET", if cfg!(target_os = "macos") { "macos_desktop" } else { "windows_desktop" })
         .env("AUDIO2TEXT_VERSION", env!("CARGO_PKG_VERSION"))
         .env(
             "AUDIO2TEXT_DESKTOP_PARENT_PID",
@@ -527,6 +536,11 @@ fn reveal_diagnostics_folder(app: AppHandle) -> Result<(), String> {
 }
 
 fn find_edge_executable() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        return ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"].into_iter().map(PathBuf::from).find(|path| path.is_file());
+    }
+    #[cfg(not(target_os = "macos"))]
     ["PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA"]
         .into_iter()
         .filter_map(std::env::var_os)
@@ -548,7 +562,7 @@ fn open_platform_session(app: AppHandle, platform: String) -> Result<(), String>
         _ => return Err("当前平台不支持会话更新。".into()),
     };
     let executable = find_edge_executable()
-        .ok_or_else(|| "未找到 Microsoft Edge，请先完成系统更新。".to_string())?;
+        .ok_or_else(|| "未找到可用的 Chrome 或 Microsoft Edge 浏览器。".to_string())?;
     let profile_dir = app
         .path()
         .app_local_data_dir()
@@ -592,7 +606,7 @@ fn restart_backend(app: AppHandle, state: State<'_, DesktopState>) -> Result<(),
     );
     stop_backend(&state);
     let (mut child, runtime) = spawn_backend(&app)?;
-    if !wait_for_backend(&runtime, Duration::from_secs(8)) {
+    if !wait_for_backend(&runtime, Duration::from_secs(if cfg!(target_os = "macos") { 35 } else { 8 })) {
         let _ = child.kill();
         let _ = child.wait();
         *state
@@ -632,6 +646,19 @@ fn set_background_task_active(active: bool, state: State<'_, DesktopState>) -> R
         .lock()
         .map_err(|_| "任务状态不可用。")? = active;
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn fit_macos_window(window: &tauri::WebviewWindow) {
+    if let (Ok(size), Ok(pixel_ratio)) = (window.inner_size(), window.scale_factor()) {
+        let width = f64::from(size.width) / pixel_ratio;
+        // The native title bar occupies part of the reported window height.
+        // Full-screen windows have no title bar in the content area.
+        let title_bar = if window.is_fullscreen().unwrap_or(false) { 0.0 } else { 32.0 };
+        let height = (f64::from(size.height) / pixel_ratio - title_bar).max(1.0);
+        let zoom = (width / 1100.0).min(height / 820.0).min(1.25);
+        let _ = window.set_zoom(zoom);
+    }
 }
 
 pub fn run() {
@@ -683,6 +710,8 @@ pub fn run() {
                 .build(app)?;
 
             if let Some(window) = app.get_webview_window("main") {
+                #[cfg(target_os = "macos")]
+                fit_macos_window(&window);
                 window.show()?;
                 window.set_focus()?;
             }
@@ -697,7 +726,7 @@ pub fn run() {
             thread::spawn(move || {
                 let status = match spawn_backend(&handle) {
                     Ok((mut child, runtime))
-                        if wait_for_backend(&runtime, Duration::from_secs(8)) =>
+                        if wait_for_backend(&runtime, Duration::from_secs(if cfg!(target_os = "macos") { 35 } else { 8 })) =>
                     {
                         let state = handle.state::<DesktopState>();
                         if state.shutting_down.load(Ordering::Acquire) {
@@ -747,6 +776,12 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            #[cfg(target_os = "macos")]
+            if matches!(event, tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. }) {
+                if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
+                    fit_macos_window(&webview);
+                }
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<DesktopState>();
                 let has_active_task = state
@@ -754,7 +789,7 @@ pub fn run() {
                     .lock()
                     .map(|guard| *guard)
                     .unwrap_or(false);
-                if has_active_task {
+                if cfg!(target_os = "macos") || has_active_task {
                     api.prevent_close();
                     let _ = window.hide();
                 } else {
@@ -765,6 +800,13 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("failed to build Wanxiang Chengwen")
         .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = &event {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
             if matches!(
                 event,
                 tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }

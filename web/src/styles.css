@@ -3244,3 +3244,24 @@ img {
   .deliverable-workspace-shell { flex: 0 0 450px; }
   .deliverable-workspace { height: 450px; min-height: 450px; }
 }
+
+/* The native window scales this complete canvas uniformly as it is resized. */
+body.is-macos-desktop.has-result-stage,
+body.is-macos-desktop.has-result-stage #root,
+body.is-macos-desktop.has-result-stage .app-shell { height: 100vh; min-height: 0; overflow: hidden; }
+body.is-macos-desktop.has-result-stage .main-stage { height: 100%; min-height: 0; padding: 0; align-items: center; overflow: hidden; }
+body.is-macos-desktop .stage-shell-ready { width: 1100px; height: 820px; flex: 0 0 1100px; padding: 0; overflow: hidden; }
+body.is-macos-desktop .deliverable-stage { height: 820px; }
+body.is-macos-desktop .deliverable-stage-inner { width: 1100px; max-width: 1100px; height: 820px; max-height: 820px; overflow: hidden; }
+body.is-macos-desktop .deliverable-workspace-shell { flex: 1; min-height: 0; height: auto; overflow: hidden; }
+body.is-macos-desktop .deliverable-workspace { height: auto; min-height: 0; }
+body.is-macos-desktop .deliverable-hero h1 { font-size: 30px; }
+body.is-macos-desktop .result-surface-head,
+body.is-macos-desktop .media-panel-head { flex-wrap: nowrap; gap: 8px; }
+body.is-macos-desktop .result-surface-copy { flex: 0 0 45px; max-width: 45px; }
+body.is-macos-desktop .result-actions,
+body.is-macos-desktop .media-panel-actions { flex-wrap: nowrap; gap: 6px; }
+body.is-macos-desktop .result-actions .copy-action,
+body.is-macos-desktop .result-actions .inline-action,
+body.is-macos-desktop .media-panel-actions .copy-action,
+body.is-macos-desktop .media-panel-actions .inline-action { --action-padding-x: 8px; --action-font-size: 12px; }
