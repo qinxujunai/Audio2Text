@@ -128,6 +128,27 @@ LEGACY_PERMANENT_REASON_CODES = frozenset(
 )
 
 
+def _browser_helper_running(pid: int) -> bool:
+    if pid <= 0 or pid > 0x7fffffff:
+        return False
+    try:
+        if sys.platform == "win32":
+            # os.kill(pid, 0) can terminate a process on Windows. Only request
+            # synchronization rights and poll the process handle without waiting.
+            import _winapi
+            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+            try:
+                return _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_TIMEOUT
+            finally:
+                _winapi.CloseHandle(handle)
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True  # An inaccessible process may still own the browser profile.
+    except OSError:
+        return False
+
+
 def _browser_session_status() -> dict[str, Any]:
     """Expose only the lifecycle state of the user-led browser helper."""
     global _browser_session_process
@@ -149,12 +170,9 @@ def _browser_session_status() -> dict[str, Any]:
     except (OSError, TypeError, ValueError, json.JSONDecodeError):
         pid = 0
     if pid > 0:
-        try:
-            os.kill(pid, 0)
-        except OSError:
-            _BROWSER_SESSION_STATE_FILE.unlink(missing_ok=True)
-        else:
+        if _browser_helper_running(pid):
             return {"state": "open"}
+        _BROWSER_SESSION_STATE_FILE.unlink(missing_ok=True)
     return {"state": "idle"}
 
 
@@ -682,6 +700,9 @@ def _selected_transcription_available() -> bool:
     from scripts.config import COMPUTE_TYPE, DEVICE, MODEL_PATH
     options = transcription_options(device=DEVICE, model_path=MODEL_PATH, compute_type=COMPUTE_TYPE,
                                     desktop=RUNTIME_TARGET in {"windows_desktop", "macos_desktop"})
+    if options["engine"] == "qwen3_asr":
+        from app.qwen_asr import installed
+        return installed(options["model_path"])
     if options["engine"] != "sensevoice":
         return TRANSCRIPTION_AVAILABLE
     directory = options["model_path"]
@@ -1039,9 +1060,9 @@ async def open_v1_browser_session(payload: BrowserSessionRequest | None = None) 
     script = PROJECT_ROOT / "scripts" / "refresh_browser_session.py"
     if not script.is_file():
         raise HTTPException(status_code=503, detail="项目级浏览器会话工具还没有准备好。")
+    target_url = _validated_browser_session_url(payload.url if payload else None)
     if _browser_session_status()["state"] == "open":
         return {"status": "already_opened"}
-    target_url = _validated_browser_session_url(payload.url if payload else None)
     target_file: Path | None = None
     if target_url:
         target_file = TEMP_DIR / f"browser-session-{uuid.uuid4().hex}.json"

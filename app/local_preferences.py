@@ -111,7 +111,12 @@ def transcription_options(*, device: str, model_path: Path, compute_type: str,
         execution_device = "cuda" if cuda_available() and (candidate / "model.onnx").is_file() else "cpu"
     default_path = (MODELS_DIR / "sensevoice" / "small-fp32" if execution_device == "cuda"
                     else SENSEVOICE_MODEL_DIR) if engine == "sensevoice" else model_path
-    selected_path = Path(data.get("model_path") or default_path)
+    if engine == "qwen3_asr":
+        from app.qwen_asr import MODEL_DIR
+        selected_device = execution_device = "cpu"
+        selected_path = MODEL_DIR
+    else:
+        selected_path = Path(data.get("model_path") or default_path)
     return {"device": selected_device, "model_path": selected_path,
             "engine": engine, "execution_device": execution_device,
             "sdk_path": Path(data.get("sdk_path") or RUNTIME_DIR / "candidates" / "sensevoice-cuda" / "site"),
@@ -135,9 +140,17 @@ def save_preferences(*, device: str, model_path: str, base_url: str,
         raise ValueError("请选择有效的处理设备。")
     if device == "cuda" and not cuda_available():
         raise ValueError("没有检测到可用的 NVIDIA 显卡，请检查驱动或选择 CPU。")
-    if engine not in {"sensevoice", "faster_whisper"}:
+    if engine not in {"sensevoice", "faster_whisper", "qwen3_asr"}:
         raise ValueError("请选择有效的识别模型。")
-    if model_path:
+    if engine == "qwen3_asr":
+        from app.qwen_asr import MODEL_DIR, installed
+        from app.settings import DEPLOYMENT_MODE
+        if DEPLOYMENT_MODE != "local" or TRANSCRIPTION_PROVIDER == "openai_compatible" or device != "cpu":
+            raise ValueError("千问离线模型仅支持本地 CPU 模式。")
+        if (model_path and Path(model_path) != MODEL_DIR) or not installed(MODEL_DIR):
+            raise ValueError("请先在本地设置中下载并校验千问模型。")
+        model_path = str(MODEL_DIR)
+    elif model_path:
         path = Path(model_path).expanduser()
         names = ("model.onnx" if device == "cuda" or (device == "auto" and (path / "model.onnx").is_file()) else "model.int8.onnx", "tokens.txt") if engine == "sensevoice" else ("model.bin", "config.json")
         if not path.is_absolute() or not all((path / n).is_file() for n in names):

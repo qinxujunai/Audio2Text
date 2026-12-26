@@ -44,6 +44,8 @@ class CaptureApiTestCase(unittest.TestCase):
             patch.object(store_fs, "ARTIFACTS_DIR", self.artifacts_dir),
             patch.object(store_fs, "CAPTURE_HISTORY_LIMIT", 10),
             patch.object(capture_main, "TEMP_DIR", self.temp_upload_dir),
+            patch.object(capture_main, "_BROWSER_SESSION_STATE_FILE", self.root / "session.json"),
+            patch.object(capture_main, "_browser_session_process", None),
             patch.object(capture_main, "CAPTURE_HISTORY_LIMIT", 10),
             patch.object(capture_main, "MAX_UPLOAD_SIZE_MB", 2),
             patch.object(capture_main.repository, "init", lambda: None),
@@ -346,6 +348,26 @@ class CaptureApiTestCase(unittest.TestCase):
         self.assertEqual(web_response.status_code, 404)
         self.assertEqual(desktop_response.status_code, 200)
         self.assertEqual(desktop_response.json()["packs"][0]["id"], "asr")
+
+    def test_browser_session_does_not_send_windows_signals(self):
+        from unittest.mock import Mock
+        api = Mock(SYNCHRONIZE=0x100000, WAIT_TIMEOUT=258)
+        api.OpenProcess.return_value = 42
+        with patch.object(capture_main.sys, "platform", "win32"), patch.dict(
+            capture_main.sys.modules, {"_winapi": api}
+        ), patch.object(capture_main.os, "kill") as kill:
+            api.WaitForSingleObject.return_value = 258
+            self.assertTrue(capture_main._browser_helper_running(123))
+            api.OpenProcess.assert_called_once_with(0x100000, False, 123)
+            api.WaitForSingleObject.assert_called_once_with(42, 0)
+            api.CloseHandle.assert_called_once_with(42)
+            api.WaitForSingleObject.return_value = 0
+            self.assertFalse(capture_main._browser_helper_running(123))
+            kill.assert_not_called()
+
+    def test_browser_session_pid_check_reads_current_process(self):
+        self.assertTrue(capture_main._browser_helper_running(capture_main.os.getpid()))
+        self.assertFalse(capture_main._browser_helper_running(-1))
 
     def test_browser_session_controls_are_local_only(self) -> None:
         with patch.object(capture_main, "refresh_browser_runtime") as refresh, patch.object(

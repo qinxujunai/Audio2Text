@@ -53,6 +53,8 @@
 
 ## 交接日志
 
+- **2026-12-26** 源码新增可选的千问 0.6B INT8 本地下载与手动启用。保留 SenseVoice 默认值和原 CUDA 隔离。B 站音轨按明确范围分块并校验，后台视频选择不变。Windows 浏览器助手改为只读进程查询。用户要求同时检查中英文、速度、开销和失败样本。证据和发布边界见 [项目交付状态](docs/project-status.md)。
+
 - **2026-12-08**：`feature/macos` 的 5 个提交（Apple Silicon 桌面版、窗口缩放、校对改动在原文中显示）并入 clean-main；依赖更新 yt-dlp 2026.10.21 → 2026.12.6（新版要求 yt-dlp-ejs 0.9.0，一并更新）、fastapi 0.165.2、uvicorn 0.56.0、python-multipart 0.0.34、playwright 1.65.3、youtube-transcript-api 1.2.6；faster-whisper、ctranslate2、onnxruntime、sherpa-onnx、av 等识别和音视频相关的包不动（换代要重跑准确率）。验证：Windows Quality Gate [48070611214](https://github.com/qinxujunai/Audio2Text/actions/runs/48070611214) 全部通过（依赖安装、前端类型检查与构建、npm 审计、后端全量单元测试、Tauri cargo check）。**未做**：60 条链接三轮基准（云端 IP 会被 B 站、抖音拦截，要在他电脑上跑）、安装验收、新版 Release；官网和 README 仍指向 v2.3.2。发版按上文协议来。
 
 - **2026-11-18，Codex**：校对确认后直接回到结果页显示校对版，支持切换原文及按当前版本复制、保存；原文仍独立保留。Mac 打包加入独立 Apple Silicon FFmpeg、移除镜像中会被 Finder 显示的卷图标文件，并恢复首页原有字号规则。完整发布仍依本仓库验收门槛；本机检查及候选安装包不等于正式发布。

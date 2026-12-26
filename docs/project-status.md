@@ -1,5 +1,16 @@
 # 项目交付状态
 
+## 2026-12-26 源码候选
+
+正式下载保留 v2.3.2。12 月 8 日合入了 macOS 相关代码。此后新增的千问识别和音轨分段仍需通过目标机器的验收。
+
+- 本地应用的「识别模型」新增 [Qwen3-ASR 0.6B](https://github.com/QwenLM/Qwen3-ASR) 试用选项，采用 [sherpa-onnx 的 CPU 推理接口](https://github.com/k2-fsa/sherpa-onnx/blob/master/python-api-examples/offline-qwen3-asr-decode-files.py)。保留桌面端的 SenseVoice 默认值和原 CUDA 选项。千问只支持 CPU，选择后需手动下载并保存。中文、英文和混合音频都走本机分段推理。时间轴对应分段边界，不能当作逐字对齐结果。
+- 只下载[固定版本的转换文件](https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/tree/68818b2313fe77bd06f6a7c5068ff3ef59d02b8a)。六个文件共 987,015,347 字节。逐个核对长度和 SHA-256，校验后再替换对应文件，整组通过才可启用。下载会连接 Hugging Face 及其 CDN。模型存放在工作区的 runtime/models/qwen3-asr 下。关闭应用后残留的 .part 文件可在下次下载时续传。下载失败可检查剩余空间、网络和来源可达性。下载不会发送音频。主动发起的外部校对和摘要仍沿用各自的服务配置。
+- 仅限原本地设置权限。GET /v1/local/qwen3-asr 查看状态，POST 同一路径只接受 action 为 start 或 pause 的 JSON。下载不接收自定义地址，也不自动修改转写偏好。
+- 同一台 Linux CPU、每个引擎 3 线程，用 [SenseVoice 示例](https://huggingface.co/FunAudioLLM/SenseVoiceSmall/tree/3a2c3f2061d13149951b81310803041396fd224f/example) zh.mp3 和 en.mp3 拼接约 12.8 秒。各单次推理，SenseVoice 约 1.9 秒，千问约 14.9 秒。千问识别对了「开放时间」，但英文出现误识。样本不足以判断整体准确率，维持[原评测门槛](transcription-benchmark.md)。增加纯数字静音回归，保留微弱人声与时间轴。
+- [yt-dlp 的 B 站修复](https://github.com/yt-dlp/yt-dlp/commit/3a5a0766257299e7f57e77881efc8650b6feef13)随 2026.12.12 引入。直连 DASH 音轨按 10 MiB 请求，检查范围与总长。优先交付文字，后台补原视频。模拟服务验证包括中断重试、普通完整响应、错误范围和内容变化。尚未重跑五平台 60 条链接三轮实测。
+- 浏览器助手的存活检测在 Windows 上只轮询进程句柄。依据 [Python 的 os.kill 说明](https://docs.python.org/3/library/os.html#os.kill)及 [Microsoft 的等待接口](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject)。
+
 ## 2026-10-28：2.3.2 发布
 
 结果页在本地网页和 Windows 客户端提供校对与手动 AI 摘要入口；摘要使用已保存的模型配置分段生成，提供原文依据，独立保存，不修改原文。请求只在用户点击生成后发起，界面提前说明服务、发送范围和可能的费用；取消不能撤回已经发送的请求。结果页移除底部重复标题，处理页不再显示按平均速度推算的剩余时间。

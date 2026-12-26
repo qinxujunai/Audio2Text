@@ -105,6 +105,14 @@ def _check_transcription_provider(result: PreflightResult) -> None:
                 result.fatal_errors.append(message)
         return
 
+    from app.local_preferences import read_preferences
+    from app.settings import DEPLOYMENT_MODE
+    if DEPLOYMENT_MODE == "local" and read_preferences().get("transcription", {}).get("engine") == "qwen3_asr":
+        from app.qwen_asr import MODEL_DIR, installed
+        if not installed(MODEL_DIR):
+            result.warnings.append("千问模型不完整，请从本地设置继续下载或切回 SenseVoice。")
+        return
+
     faster_whisper_ready = MODEL_PATH.is_dir()
     sensevoice_ready = (SENSEVOICE_MODEL_DIR / "model.int8.onnx").is_file() and (
         SENSEVOICE_MODEL_DIR / "tokens.txt"

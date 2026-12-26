@@ -275,6 +275,7 @@ class CloudflareWorkersAIWhisperProvider:
 class LocalSenseVoiceProvider:
     name = "local_sensevoice"
     sample_rate = 16000
+    stream_chunks = False
     target_chunk_seconds = 24
     max_chunk_seconds = 28
 
@@ -401,17 +402,30 @@ class LocalSenseVoiceProvider:
             raise FileNotFoundError(path)
         if progress_callback is not None:
             progress_callback(0.1, "正在使用轻量引擎识别音频。")
-        samples = self._decode_audio(path)
-        chunks = self._split_audio(samples)
-        recognizer = self._recognizer()
+        if self.stream_chunks:
+            chunks = self._iter_audio_chunks(path)
+            try:
+                duration = _probe_audio_duration(path)
+            except RuntimeError:
+                duration = None
+        else:
+            chunks = self._split_audio(self._decode_audio(path))
+        import numpy as np
+        recognizer = None
         transcript_parts = []
         timeline_parts = []
         start_sample = 0
         for index, chunk in enumerate(chunks):
-            stream = recognizer.create_stream()
-            stream.accept_waveform(self.sample_rate, chunk)
-            recognizer.decode_stream(stream)
-            text = str(stream.result.text or "").strip()
+            # Digital silence can yield invented words. Preserve every non-zero sample
+            # and still advance the timeline across empty segments.
+            text = ""
+            if np.any(chunk):
+                if recognizer is None:
+                    recognizer = self._recognizer()
+                stream = recognizer.create_stream()
+                stream.accept_waveform(self.sample_rate, chunk)
+                recognizer.decode_stream(stream)
+                text = str(stream.result.text or "").strip()
             if text:
                 transcript_parts.append(text)
                 start_sec = start_sample / self.sample_rate
@@ -419,8 +433,17 @@ class LocalSenseVoiceProvider:
                 timeline_parts.append(f"{start_sec:.3f}s -> {end_sec:.3f}s {text}")
             start_sample += len(chunk)
             if progress_callback is not None:
-                ratio = 0.1 + (0.9 * (index + 1) / len(chunks))
-                progress_callback(ratio, f"正在识别音频片段 {index + 1}/{len(chunks)}。")
+                if self.stream_chunks:
+                    ratio = min(0.99, 0.1 + 0.9 * start_sample / self.sample_rate / duration) if duration else 0.1
+                    progress_callback(ratio, f"千问正在识别第 {index + 1} 段音频。")
+                else:
+                    ratio = 0.1 + (0.9 * (index + 1) / len(chunks))
+                    progress_callback(ratio, f"正在识别音频片段 {index + 1}/{len(chunks)}。")
+        if self.stream_chunks:
+            if not start_sample:
+                raise RuntimeError("媒体文件中没有可识别的音频内容。")
+            if progress_callback:
+                progress_callback(1.0, "千问已完成识别。")
         transcript = "\n".join(transcript_parts)
         _transcription_runtime.update(active_provider=self.name, fallback_active=False,
                                       actual_device="cpu", compute_type="int8")
@@ -431,6 +454,31 @@ class LocalSenseVoiceProvider:
             language=None,
             segment_count=len(transcript_parts),
         )
+
+
+class LocalQwenProvider(LocalSenseVoiceProvider):
+    """Same PCM and segment contract as SenseVoice, different offline recognizer."""
+    name = "local_qwen3_asr"
+    stream_chunks = True
+
+    def _recognizer(self):
+        if self._recognizer_instance is not None:
+            return self._recognizer_instance
+        from app.qwen_asr import installed
+        if not installed(self.model_dir):
+            raise RuntimeError("千问模型文件不完整，请在本地设置中继续下载。")
+        import sherpa_onnx
+        factory = getattr(sherpa_onnx.OfflineRecognizer, "from_qwen3_asr", None)
+        if not factory:
+            raise RuntimeError("当前运行组件不支持千问，请切回 SenseVoice。")
+        self._recognizer_instance = factory(
+            conv_frontend=str(self.model_dir / "conv_frontend.onnx"),
+            encoder=str(self.model_dir / "encoder.int8.onnx"),
+            decoder=str(self.model_dir / "decoder.int8.onnx"),
+            tokenizer=str(self.model_dir / "tokenizer"),
+            num_threads=self.num_threads, provider="cpu", max_new_tokens=256,
+        )
+        return self._recognizer_instance
 
 
 class LocalSenseVoiceCudaProvider(LocalSenseVoiceProvider):
@@ -547,6 +595,9 @@ def transcription_runtime_status(*, platform: str = "") -> dict[str, object]:
     if isinstance(primary, LocalFasterWhisperProvider):
         model = options["model_path"].name
         engine_version = _installed_version("faster-whisper")
+    elif isinstance(primary, LocalQwenProvider):
+        model = "Qwen3-ASR-0.6B-int8"
+        engine_version = _installed_version("sherpa-onnx")
     elif isinstance(primary, LocalSenseVoiceProvider):
         model = "SenseVoiceSmall-fp32" if isinstance(primary, LocalSenseVoiceCudaProvider) else "SenseVoiceSmall-int8"
         engine_version = _installed_version("sherpa-onnx")
@@ -591,6 +642,8 @@ def get_transcription_provider(*, platform: str = "") -> TranscriptionProvider:
             transcribe_url=WORKER_TRANSCRIBE_URL,
             shared_secret=WORKER_TRANSCRIBE_SHARED_SECRET,
         )
+    if DEPLOYMENT_MODE == "local" and options.get("engine") == "qwen3_asr" and TRANSCRIPTION_PROVIDER != "openai_compatible":
+        return LocalQwenProvider(options["model_path"], num_threads=3)
     sensevoice_ready = (SENSEVOICE_MODEL_DIR / "model.int8.onnx").is_file() and (
         SENSEVOICE_MODEL_DIR / "tokens.txt"
     ).is_file()

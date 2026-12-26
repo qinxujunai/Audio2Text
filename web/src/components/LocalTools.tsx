@@ -5,7 +5,9 @@ import { localRequest } from "../api";
 import { isDesktopApp } from "../desktop";
 import "./local-tools.css";
 
+type OfflinePack = { state: "idle" | "ready" | "downloading" | "error" | "paused"; bytes: number; total: number };
 type Preferences = {
+  qwen?: OfflinePack | null;
   device: string; engine: string; sdk_path: string; model_path: string; cuda_available: boolean; model_ready: boolean;
   default_paths: Record<string, string>;
   available_model_paths: string[]; base_url: string; has_api_key: boolean; model: string;
@@ -48,6 +50,25 @@ function PreferencesDialog({ onClose }: { onClose: () => void }) {
   const [savedRuntime, setSavedRuntime] = useState("");
   useEffect(() => { localRequest<Preferences>("/preferences").then(p => { setPrefs(p); setSavedRuntime(runtimeSelection(p)); }).catch(e => setMessage(e.message)); }, []);
   const update = (value: Partial<Preferences>) => setPrefs(p => p ? { ...p, ...value } : p);
+  const pack = prefs?.qwen;
+  const qwen = prefs?.engine === "qwen3_asr";
+  useEffect(() => {
+    if (pack?.state !== "downloading") return;
+    let live = true;
+    let timer: number;
+    const poll = async () => {
+      try {
+        const next = await localRequest<OfflinePack>("/qwen3-asr");
+        if (!live) return;
+        setPrefs(p => p ? { ...p, qwen: next } : p);
+        if (next.state === "downloading") timer = window.setTimeout(poll, 1200);
+      } catch {
+        if (live) setPrefs(p => p?.qwen ? { ...p, qwen: { ...p.qwen, state: "error" } } : p);
+      }
+    };
+    timer = window.setTimeout(poll, 700);
+    return () => { live = false; window.clearTimeout(timer); };
+  }, [pack?.state]);
   const updateAI = (value: Partial<Preferences>) => { update(value); setChecked(false); setAiMessage(""); setTone("neutral"); };
   const run = async (name: string, section: "ai" | "runtime", action: () => Promise<void>) => {
     setBusy(name);
@@ -88,19 +109,45 @@ function PreferencesDialog({ onClose }: { onClose: () => void }) {
       </section>
       <details className="local-runtime-settings"><summary>本地转写与运行组件<span>{prefs.device === "cuda" ? "CUDA" : prefs.device === "cpu" ? "CPU" : "自动"}</span></summary>
         <section><p>需要识别语音时，使用你选择的本地模型和设备。</p>
-          <label>识别模型<select value={prefs.engine} disabled={disabled} onChange={e => update({ engine: e.target.value, model_path: prefs.default_paths[e.target.value === "sensevoice" ? `sensevoice_${prefs.device === "cuda" ? "cuda" : "cpu"}` : "faster_whisper"] })}><option value="sensevoice">SenseVoice Small</option><option value="faster_whisper">Whisper · 备用模型</option></select></label>
-          <label>处理设备<select value={prefs.device} disabled={disabled} onChange={e => update({ device: e.target.value, model_path: prefs.default_paths[prefs.engine === "sensevoice" ? `sensevoice_${e.target.value === "cuda" ? "cuda" : "cpu"}` : "faster_whisper"] })}><option value="cuda" disabled={!prefs.cuda_available}>NVIDIA 显卡 · CUDA</option><option value="auto">自动选择</option><option value="cpu">CPU 兼容模式</option></select></label>
-          <p className="local-tools-note">最近实际设备：{prefs.runtime.actual_device?.toUpperCase() || "尚未转写"}。显式 CUDA 模式不会自动退回 CPU。</p>
-          {runtimeChanged && <p className="local-tools-message" role="status">先保存转写设置，再验证实际使用的设备。</p>}
-          <details><summary>模型与运行组件目录</summary><label>本地模型目录<input value={prefs.model_path} disabled={disabled} onChange={e => update({ model_path: e.target.value })} list="local-model-paths" /></label>{prefs.engine === "sensevoice" && prefs.device === "cuda" && <label>CUDA 运行组件目录<input value={prefs.sdk_path} disabled={disabled} onChange={e => update({ sdk_path: e.target.value })} /></label>}</details>
+          <label>识别模型<select value={prefs.engine} disabled={disabled} onChange={e => {
+            const engine = e.target.value;
+            const device = engine === "qwen3_asr" ? "cpu" : prefs.device;
+            const key = engine === "sensevoice" ? (device === "cuda" ? "sensevoice_cuda" : "sensevoice_cpu") : engine;
+            update({ engine, device, model_path: prefs.default_paths[key] });
+            setRuntimeMessage("");
+          }}>
+            <option value="sensevoice">SenseVoice Small</option>
+            {pack && <option value="qwen3_asr">千问 Qwen3-ASR 0.6B · 试用</option>}
+            <option value="faster_whisper">Whisper · 备用模型</option>
+          </select></label>
+          {pack && (qwen || pack.state === "downloading") && <div className="local-asr-pack">
+            <p>千问 Qwen3-ASR · 0.6B · INT8</p>
+            <p className="local-tools-note">{pack.state !== "ready" && "从 Hugging Face 下载约 " + Math.round(pack.total / 1000000) + " MB。"}音频留在本机，CPU 识别可能较慢。</p>
+            {pack.state === "downloading" && <progress aria-label="千问模型下载进度" value={pack.bytes} max={pack.total} />}
+            <p role="status">{pack.state === "ready" ? (runtimeChanged ? "六个文件均已校验。保存转写设置后启用。" : "六个文件均已校验。已选择千问，可离线使用。") :
+              pack.state === "error" ? "下载或校验未通过。请检查网络和磁盘空间，再继续下载。" :
+              pack.state === "paused" ? "已暂停，保留已下载的数据。" :
+              pack.state === "downloading" ? "正在下载并校验 · " + Math.floor(100 * pack.bytes / pack.total) + "%" : "尚未下载，当前模型保持不变。"}</p>
+            {pack.state !== "ready" && <div className="local-tools-actions">
+              <button type="button" disabled={disabled} onClick={() => void run("pack", "runtime", async () => {
+                const action = pack.state === "downloading" ? "pause" : "start";
+                const next = await localRequest<OfflinePack>("/qwen3-asr", { action });
+                update({ qwen: next });
+              })}><Download size={16} aria-hidden="true" />{pack.state === "downloading" ? "暂停下载" : pack.state === "idle" ? "下载千问模型" : "继续下载"}</button>
+            </div>}
+          </div>}
+          <label>处理设备<select value={prefs.device} disabled={disabled || qwen} onChange={e => update({ device: e.target.value, model_path: prefs.default_paths[prefs.engine === "sensevoice" ? (e.target.value === "cuda" ? "sensevoice_cuda" : "sensevoice_cpu") : "faster_whisper"] })}><option value="cuda" disabled={!prefs.cuda_available}>NVIDIA 显卡 · CUDA</option><option value="auto">自动选择</option><option value="cpu">CPU 兼容模式</option></select></label>
+          {!qwen && <p className="local-tools-note">最近实际设备：{prefs.runtime.actual_device?.toUpperCase() || "尚未转写"}。显式 CUDA 模式不会自动退回 CPU。</p>}
+          {runtimeChanged && !qwen && <p className="local-tools-message" role="status">先保存转写设置，再验证实际使用的设备。</p>}
+          <details><summary>模型与运行组件目录</summary><label>本地模型目录<input value={prefs.model_path} disabled={disabled || qwen} onChange={e => update({ model_path: e.target.value })} list="local-model-paths" /></label>{prefs.engine === "sensevoice" && prefs.device === "cuda" && <label>CUDA 运行组件目录<input value={prefs.sdk_path} disabled={disabled} onChange={e => update({ sdk_path: e.target.value })} /></label>}</details>
           <datalist id="local-model-paths">{prefs.available_model_paths.map(p => <option key={p} value={p} />)}</datalist>
-          <div className="local-tools-actions"><button disabled={disabled} type="button" onClick={() => void run("save-runtime", "runtime", async () => {
+          <div className="local-tools-actions"><button disabled={disabled || (qwen && pack?.state !== "ready")} type="button" onClick={() => void run("save-runtime", "runtime", async () => {
             const data = await localRequest<Preferences>("/preferences", { section: "transcription", device: prefs.device, engine: prefs.engine, sdk_path: prefs.sdk_path, model_path: prefs.model_path }, "PATCH");
             setPrefs(p => p ? { ...p, device: data.device, engine: data.engine, sdk_path: data.sdk_path, model_path: data.model_path, runtime: data.runtime } : p); setSavedRuntime(runtimeSelection(data)); setRuntimeMessage("本地转写设置已保存，将用于下一次转写。");
-          })}><PendingLabel pending={busy === "save-runtime"} label="保存转写设置" waiting="正在保存…" /></button><button disabled={disabled || runtimeChanged || prefs.device !== "cuda"} type="button" onClick={() => void run("cuda", "runtime", async () => {
+          })}><PendingLabel pending={busy === "save-runtime"} label="保存转写设置" waiting="正在保存…" /></button>{!qwen && <button disabled={disabled || runtimeChanged || prefs.device !== "cuda"} type="button" onClick={() => void run("cuda", "runtime", async () => {
             const result = await localRequest<{ device: string; compute_type: string }>("/cuda-check", {});
             setRuntimeMessage(`真实推理验证通过：${result.device.toUpperCase()} · ${result.compute_type}`);
-          })}><PendingLabel pending={busy === "cuda"} label="验证 CUDA" waiting="正在验证…" /></button></div>
+          })}><PendingLabel pending={busy === "cuda"} label="验证 CUDA" waiting="正在验证…" /></button>}</div>
           {runtimeMessage && <p className="local-tools-message" role="status">{runtimeMessage}</p>}
         </section>
       </details>

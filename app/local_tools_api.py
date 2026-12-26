@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -16,6 +17,8 @@ from app.local_preferences import (cuda_available, read_preferences, save_prefer
                                    proofreading_config, transcription_options, save_section)
 from app.proofreading import ProofreadingService, list_models, verify_proofreading, ProofreadingError, StaleProofreadingError
 from app.summary import SummaryService
+from app import qwen_asr
+from app.settings import TRANSCRIPTION_PROVIDER
 from app.settings import DEPLOYMENT_MODE, MODEL_PATH, RUNTIME_TARGET, SENSEVOICE_MODEL_DIR
 from app.storage import get_capture_repository
 from scripts.config import COMPUTE_TYPE, DEVICE
@@ -108,6 +111,32 @@ def _check_idle():
         raise HTTPException(409, "请等待摘要完成或取消后再更改设置。")
 
 
+def _local_asr():
+    return DEPLOYMENT_MODE == "local" and TRANSCRIPTION_PROVIDER != "openai_compatible"
+
+
+class DownloadAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["start", "pause"]
+
+
+@router.get("/qwen3-asr")
+def qwen_status():
+    if not _local_asr():
+        raise HTTPException(403, "模型下载仅在本地转写模式下可用。")
+    return qwen_asr.download.status()
+
+
+@router.post("/qwen3-asr")
+def qwen_action(payload: DownloadAction):
+    if not _local_asr():
+        raise HTTPException(403, "模型下载仅在本地转写模式下可用。")
+    if payload.action == "pause":
+        return qwen_asr.download.cancel()
+    _check_idle()
+    return qwen_asr.download.start()
+
+
 @router.get("/preferences")
 def preferences():
     data = read_preferences()
@@ -119,13 +148,15 @@ def preferences():
     from scripts.config import MODELS_DIR
     candidates = [options["model_path"], MODEL_PATH, SENSEVOICE_MODEL_DIR, MODELS_DIR / "sensevoice" / "small-fp32"]
     model_file = ("model.onnx" if options["execution_device"] == "cuda" else "model.int8.onnx") if options["engine"] == "sensevoice" else "model.bin"
-    return {"device": options["device"], "model_path": str(options["model_path"]),
+    qwen = qwen_asr.download.status() if _local_asr() else None
+    ready = bool(qwen and qwen["state"] == "ready") if options["engine"] == "qwen3_asr" else (options["model_path"] / model_file).is_file()
+    return {"qwen": qwen, "device": options["device"], "model_path": str(options["model_path"]),
             "engine": options["engine"], "sdk_path": str(options["sdk_path"]),
-            "cuda_available": cuda_available(), "model_ready": (options["model_path"] / model_file).is_file(),
+            "cuda_available": cuda_available(), "model_ready": ready,
             "available_model_paths": sorted({str(p) for p in candidates if any((p / n).is_file() for n in ("model.bin", "model.onnx", "model.int8.onnx"))}),
             "default_paths": {"sensevoice_cpu": stored_transcription.get("sensevoice_cpu_model_path") or str(SENSEVOICE_MODEL_DIR),
                               "sensevoice_cuda": stored_transcription.get("sensevoice_cuda_model_path") or str(MODELS_DIR / "sensevoice" / "small-fp32"),
-                              "faster_whisper": str(MODEL_PATH)},
+                              "faster_whisper": str(MODEL_PATH), "qwen3_asr": str(qwen_asr.MODEL_DIR)},
             "base_url": config.get("base_url", ""), "has_api_key": bool(config.get("encrypted_key")),
             "model": config.get("model", ""), "runtime": transcription_runtime_status()}
 

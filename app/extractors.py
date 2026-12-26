@@ -688,6 +688,7 @@ def _download_file(
     target_path: Path,
     *,
     platform: str | None = None,
+    bounded_audio: bool = False,
     headers: dict[str, str] | None = None,
 ) -> Path:
     try:
@@ -695,6 +696,13 @@ def _download_file(
     except UnsafeExternalUrlError as exc:
         raise ExtractionError("download", str(exc), reason_code="unsafe_url", retryable=False) from exc
     target_path.parent.mkdir(parents=True, exist_ok=True)
+    if bounded_audio:
+        try:
+            with _httpx_client(proxy=_proxy_for_platform(platform), headers={**_request_headers(), **(headers or {})}) as client:
+                return ranged_download.download_audio(client, url, target_path)
+        except httpx.HTTPError:
+            raise ExtractionError("download", "音轨数据不完整或暂时无法下载。",
+                                  reason_code="resource_download_failed", retryable=True) from None
     last_error: httpx.HTTPError | None = None
     for _ in range(3):
         try:
@@ -2446,7 +2454,7 @@ def _download_bilibili_audio_first(
         if progress_callback is not None:
             progress_callback(36, "正在下载 B站音轨，原视频稍后在后台补齐。")
         audio_path = capture_dir / "bilibili_audio.m4s"
-        _download_file(audio_url, audio_path, platform="bilibili", headers=_bilibili_headers())
+        _download_file(audio_url, audio_path, platform="bilibili", headers=_bilibili_headers(), bounded_audio=True)
         if not audio_path.exists() or audio_path.stat().st_size <= 0:
             return None, None, []
         deferred = {"platform": "bilibili", "aid": aid, "cid": cid, "bvid": bvid, "audio_path": str(audio_path)}
@@ -2538,7 +2546,7 @@ def _download_bilibili_media(
         audio_path = capture_dir / "bilibili_audio.m4s"
         output_path = capture_dir / "bilibili_source.mp4"
         _download_file(video_url, video_path, platform="bilibili", headers=_bilibili_headers())
-        _download_file(audio_url, audio_path, platform="bilibili", headers=_bilibili_headers())
+        _download_file(audio_url, audio_path, platform="bilibili", headers=_bilibili_headers(), bounded_audio=True)
         merged = _merge_media_streams(video_path, audio_path, output_path)
         if merged is not None:
             return merged, warnings
