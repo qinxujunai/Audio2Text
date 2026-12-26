@@ -1,0 +1,2 @@
+# Tauri serializes Cargo.toml with LF. Keep the checkout byte-stable for the frozen build.
+web/src-tauri/Cargo.toml text eol=lf

@@ -7,6 +7,14 @@ from scripts.build_fingerprint import source_fingerprint, resource_fingerprint
 
 
 class BuildFingerprintTests(unittest.TestCase):
+    def test_tauri_manifest_already_uses_the_packagers_line_endings(self):
+        # Tauri writes the parsed Cargo.toml with LF before invoking Cargo.
+        # An autocrlf checkout would otherwise change bytes during packaging.
+        manifest = Path(__file__).resolve().parents[1] / "web" / "src-tauri" / "Cargo.toml"
+        raw = manifest.read_bytes()
+        self.assertIn(b"[package]\n", raw)
+        self.assertNotIn(b"\r", raw)
+
     def test_resource_tree_detects_changed_added_and_removed_dlls(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
