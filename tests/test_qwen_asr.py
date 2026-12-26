@@ -51,6 +51,30 @@ class PackTest(unittest.TestCase):
         self.file.write_bytes(b"x" * 10)
         self.assertFalse(q.installed(self.folder))
 
+    def test_matching_metadata_cannot_approve_modified_weights(self):
+        self.file.write_bytes(self.data)
+        saved = self.file.stat()
+        original = Path.stat
+
+        def same_stamp(path, *args, **kwargs):
+            if path == self.file:
+                return saved
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "stat", same_stamp):
+            with patch.object(q, "_digest", wraps=q._digest) as digest:
+                self.assertEqual(self.job.status()["state"], "ready")
+                self.assertEqual(self.job.status()["state"], "ready")
+                digest.assert_called_once()
+            self.file.write_bytes(b"x" * len(self.data))
+            with self.assertRaises(ValueError):
+                prefs.save_section("transcription", device="cpu", engine="qwen3_asr",
+                                   model_path=str(self.folder), sdk_path="")
+            self.assertEqual(self.job.status()["state"], "idle")
+            with self.assertRaisesRegex(RuntimeError, "模型文件不完整"):
+                tr.LocalQwenProvider(self.folder)._recognizer()
+            self.assertFalse((self.root / "local-preferences.json").exists())
+
     def test_pause_and_server_without_range(self):
         self.job.cancel()
         with self.assertRaises(InterruptedError):

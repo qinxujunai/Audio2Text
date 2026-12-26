@@ -701,8 +701,8 @@ def _selected_transcription_available() -> bool:
     options = transcription_options(device=DEVICE, model_path=MODEL_PATH, compute_type=COMPUTE_TYPE,
                                     desktop=RUNTIME_TARGET in {"windows_desktop", "macos_desktop"})
     if options["engine"] == "qwen3_asr":
-        from app.qwen_asr import installed
-        return installed(options["model_path"])
+        from app.qwen_asr import available_for_display
+        return available_for_display(options["model_path"])
     if options["engine"] != "sensevoice":
         return TRANSCRIPTION_AVAILABLE
     directory = options["model_path"]

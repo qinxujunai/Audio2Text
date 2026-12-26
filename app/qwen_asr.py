@@ -34,25 +34,44 @@ def _guard(request: httpx.Request):
         raise ValueError("unexpected download location")
 
 
-@lru_cache(maxsize=32)
-def _digest(path: Path, identity: tuple) -> str:
+def _digest(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def _valid(path: Path, size: int, digest: str) -> bool:
+@lru_cache(maxsize=32)
+def _display_digest(path: Path, identity: tuple) -> str:
+    # Metadata is useful for frequent status polls, never proof of file contents.
+    return _digest(path)
+
+
+def _valid(path: Path, size: int, digest: str, *, display_only: bool = False) -> bool:
     try:
         stat = path.stat()
         if path.is_symlink() or not path.is_file() or stat.st_size != size:
             return False
-        return _digest(path, (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)) == digest
+        if display_only:
+            stamp = (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+            return _display_digest(path, stamp) == digest
+        # Windows Python 3.11 ctime is creation time. A same-length rewrite
+        # can retain every timestamp, including mtime on coarse filesystems.
+        valid = _digest(path) == digest
+        if not valid:
+            _display_digest.cache_clear()
+        return valid
     except OSError:
         return False
 
 
 def installed(directory: Path) -> bool:
-    """Check data on first use and again whenever a file changes."""
+    """Always read the bytes before installing, selecting or loading weights."""
     return all(_valid(directory / name, size, digest) for name, (size, digest) in FILES.items())
+
+
+def available_for_display(directory: Path) -> bool:
+    """Only for status endpoints. A positive hint never authorizes a model load."""
+    return all(_valid(directory / name, size, digest, display_only=True)
+               for name, (size, digest) in FILES.items())
 
 
 class ModelDownload:
@@ -68,7 +87,7 @@ class ModelDownload:
         with self.lock:
             state = self.state
             if state in {"idle", "ready"}:
-                state = "ready" if installed(self.root) else "idle"
+                state = "ready" if available_for_display(self.root) else "idle"
             return {"state": state, "bytes": self.total if state == "ready" else self.done,
                     "total": self.total}
 
@@ -128,6 +147,7 @@ class ModelDownload:
                     part.unlink(missing_ok=True)
                     raise ValueError("model checksum failed")
                 part.replace(target)
+                _display_digest.cache_clear()
             done += size
             self.done = done
 
